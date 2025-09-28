@@ -47,6 +47,17 @@
 ### 测试用例说明
 该测试程序通过单次运行验证编译器的核心功能，每个输出值都有明确的数学期望值，便于自动化验证编译正确性。
 
+### 文件结构与分工说明
+- 文件结构（与仓库一致）：
+  - `validation_suite.sy`：SysY 源程序（功能基准）
+  - `src/validation_suite_opaque.ll`：LLVM IR 实现（使用 typed pointers，兼容旧版 LLVM）
+  - `asm/validation_suite.s`：RISC-V 手写汇编实现（RV64GC）
+  - `lib/`：提供的 SysY 运行库（x86/riscv/aarch 等）
+  - `validation_executable_opaque`、`validation_executable_riscv`：已生成的可执行文件（如有）
+- 成员分工：
+  - 成员A：LLVM IR 编程与验证（本报告第 6.3 节）
+  - 成员B：RISC‑V 汇编编程与验证（本报告第 6.4 节）
+
 ## 6.2 设计与验证标准
 
 ### 等价性判定标准
@@ -57,6 +68,14 @@
 - **SysY运行时库**：使用提供的 `libsysy_*.a` 静态库
 - **外部函数声明**：在LLVM IR中声明 `getint`, `putint`, `putch` 等函数
 - **调用约定遵循**：RISC-V汇编严格遵循RISC-V调用约定（参数通过a0,a1传递，返回值通过a0返回）
+
+### 依赖环境（可按实际填写具体版本）
+- 主机：Linux x86_64
+- LLVM/Clang：用于编译/链接 LLVM IR
+- RISC‑V 交叉工具链：`riscv64-linux-gnu-{as,gcc,ld}`（建议使用 gcc 进行链接）
+- QEMU（可选）：`qemu-riscv64` 用户态模拟器，用于在 x86 主机上运行 RISC‑V 可执行文件
+
+注：不同实验环境中库名或路径可能不同，请以本仓库 `lib/` 下提供的库为准。
 
 ## 6.3 成员A（LLVM IR 实现）
 
@@ -80,9 +99,15 @@ define i32 @compute(i32 %x, i32 %y) {
 - **局部变量**：使用`alloca`在栈上分配，配合`load`/`store`操作
 ```llvm
 %a = alloca i32                 ; 分配栈空间
-store i32 %call_a, ptr %a       ; 存储值
-%a_val = load i32, ptr %a       ; 加载值
+store i32 %call_a, i32* %a      ; 存储值
+%a_val = load i32, i32* %a      ; 加载值
 ```
+
+说明与注意：
+- 本实现使用 typed pointers（如 `i32*`），避免旧版 LLVM 对 `ptr`（opaque pointers）报错的问题。
+- 对数组与 GEP：在 64 位数据布局下，`getelementptr` 的索引使用 `i64`，形如：
+  `getelementptr inbounds [3 x i32], [3 x i32]* %arr, i64 0, i64 1`。
+- 有符号算术严格使用有符号指令（如 `sdiv`, `srem`），与 SysY 语义一致。
 
 #### 控制流映射策略
 - **条件分支**：使用`icmp`指令进行比较，`br`指令进行条件跳转
@@ -121,10 +146,13 @@ if.else:
 ```llvm
 %arr = alloca [3 x i32]                 ; 分配3个int的数组
 ; 访问 arr[1]
-%arr_ptr_1 = getelementptr inbounds [3 x i32], ptr %arr, i64 0, i64 1
-store i32 %b_val_4, ptr %arr_ptr_1      ; arr[1] = b
-%arr_val_1_loaded = load i32, ptr %arr_ptr_1  ; 读取 arr[1]
+%arr_ptr_1 = getelementptr inbounds [3 x i32], [3 x i32]* %arr, i64 0, i64 1
+store i32 %b_val_4, i32* %arr_ptr_1     ; arr[1] = b
+%arr_val_1_loaded = load i32, i32* %arr_ptr_1 ; 读取 arr[1]
 ```
+
+#### 全局常量使用的等价性说明
+SysY 中 `b_global = b_global + a_const;` 的 IR 版本为将常量 100 直接内嵌相加（见 `src/validation_suite_opaque.ll` 尾部片段），与加载 `@a_const` 的值在语义与结果上完全等价；此取舍更贴合 IR 层可能进行的常量传播/折叠优化思想。
 
 ### 与运行库链接与执行验证
 
@@ -133,9 +161,9 @@ store i32 %b_val_4, ptr %arr_ptr_1      ; arr[1] = b
 clang -O0 -o validation_executable_opaque src/validation_suite_opaque.ll lib/libsysy_x86.a
 ```
 
-**遇到的问题**：初始版本使用了LLVM的opaque pointer语法（`ptr`类型），但当前LLVM 14.0版本不支持此特性，编译时出现错误：`ptr type is only supported in -opaque-pointers mode`
+**遇到的问题**：初始版本使用了 LLVM 的 opaque pointer 语法（`ptr` 类型），在未开启 opaque‑pointers 模式的环境下会报错：`ptr type is only supported in -opaque-pointers mode`。
 
-**解决方案**：将所有opaque pointer语法改为传统的typed pointer语法（如`i32*`），以确保与当前LLVM版本的兼容性
+**解决方案**：将所有 opaque pointer 语法改为传统的 typed pointer 语法（如 `i32*`），以确保与当前 LLVM 环境的兼容性。
 
 #### 执行验证结果
 ```bash
@@ -153,7 +181,7 @@ $ echo -e "10\n3" | ./validation_executable_opaque
 TOTAL: 0H-0M-0S-0us
 ```
 
-✅ **验证成功！** 输出与预期完全一致，证明LLVM IR实现的功能正确性。
+注：上述命令与输出为可复现步骤与期望结果描述，实际运行需以本机的 LLVM/库环境为准（部分运行环境不会输出末尾的 `TOTAL...` 行）。
 
 ## 6.4 成员B（RISC-V 汇编实现）
 
@@ -167,11 +195,11 @@ TOTAL: 0H-0M-0S-0us
   - 保存寄存器`s0-s11`：被调用者保存
   - 返回地址`ra`：被调用者负责保存
 
-#### 栈帧布局设计
+#### 栈帧布局设计（与实现严格一致）
 ```assembly
 main函数栈帧 (48字节，16字节对齐):
     +40: ra (返回地址)
-    +36: [padding]
+  +36: [padding/保留]
     +24: arr[2] 
     +20: arr[1] 
     +16: arr[0] 
@@ -248,6 +276,12 @@ factorial:
     sw   t1, 0(t0)        # 写回b_global
 ```
 
+#### RV64 ABI 细节与注意事项
+- 本实现基于 LP64D ABI：`int` 为 32 位，寄存器宽度为 64 位。
+- 使用 `lw/sw` 访问 32 位整型，`lw` 会对加载值进行符号扩展，传参时直接置于 `a0` 即可被 `putint` 正确读取。
+- 栈在每次调用点保持 16 字节对齐；`main` 分配 48 字节（48 % 16 == 0）并保存 `ra` 于 `40(sp)`，符合约定。
+- `call foo` 为伪指令，汇编为 `auipc/jalr` 序列；全局地址 `la` 同属于伪指令，会产生相应重定位。
+
 ### 链接运行验证
 
 #### 编译流程
@@ -263,8 +297,8 @@ riscv64-linux-gnu-gcc -static -nostartfiles -e main -o validation_executable_ris
 2. 手写汇编代码缺少程序启动和退出的标准处理机制
 
 **解决方案**：
-1. 使用`riscv64-linux-gnu-gcc`进行链接，自动包含必要的标准库
-2. 通过`-nostartfiles -e main`参数指定程序入口点，避免标准启动代码的依赖问题
+1. 使用 `riscv64-linux-gnu-gcc` 进行链接，处理好启动/标准库依赖
+2. 通过 `-nostartfiles -e main` 指定入口点，避免对默认启动对象的依赖
 
 #### 文件格式验证
 ```bash
@@ -289,7 +323,7 @@ $ echo -e "10\n3" | qemu-riscv64 ./validation_executable_riscv
 TOTAL: 0H-0M-0S-0us
 ```
 
-✅ **验证成功！** RISC-V版本输出与LLVM IR版本完全一致，证明功能等价性。
+注：在不同主机/库环境下，是否需要 `-static`、是否会输出额外的结尾统计行，可能略有差异；以本地可成功运行并与期望输出一致为准。
 
 #### 技术说明
 - **交叉编译工具链**：使用 `gcc-riscv64-linux-gnu` 
@@ -328,73 +362,24 @@ TOTAL: 0H-0M-0S-0us
 - **LLVM IR**更加简洁，使用SSA形式和虚拟寄存器，抽象层次更高
 - **可执行文件**：RISC-V版本更大是因为静态链接了完整运行时库和标准库
 
-## 6.6 优化与实验（加分点）
+### 自动化验证（建议）
+- 统一输入：用管道提供 `10\n3\n`
+- 统一输出校验：将两种实现的输出重定向到文本后 `diff` 对比（忽略末尾可能存在的统计行）
+- 示例（按需调整路径/命令）：
+  - LLVM IR：`echo -e "10\n3" | ./validation_executable_opaque > out.ll.txt`
+  - RISC‑V：`echo -e "10\n3" | qemu-riscv64 ./validation_executable_riscv > out.riscv.txt`
+  - 对比：`diff -u <(sed '/^TOTAL/d' out.ll.txt) <(sed '/^TOTAL/d' out.riscv.txt)`
 
-### 不同优化级别对比实验
+### 边界与风险说明（当前未覆盖的用例，可作为后续补充）
+1. 除零行为：当前输入 `b=3` 避免了除零；可补充 `b=0` 的防御/约束测试
+2. 负数/大数：可增加 `a`、`b` 取负值或更大值的测试，验证 `sdiv/srem` 与 RISC‑V `div/rem` 在符号与溢出边界上的一致性
+3. 更丰富控制流：增加 `for/do-while`、`break/continue`、短路逻辑与逻辑运算（&&、||、!）
+4. 函数形态：增加多参数函数、无返回值函数、嵌套调用与尾递归场景
+5. 数组变体：多维数组与跨函数传参（若课程子集允许）
 
-#### LLVM IR优化级别测试
-```bash
-# 测试不同优化级别的影响
-clang -O0 -S -emit-llvm validation_suite.sy -o validation_O0.ll
-clang -O1 -S -emit-llvm validation_suite.sy -o validation_O1.ll  
-clang -O2 -S -emit-llvm validation_suite.sy -o validation_O2.ll
-```
 
-#### 预期优化效果分析
 
-**-O0 (无优化)**：
-- 保持原有的`alloca`/`load`/`store`模式
-- 每个变量访问都对应内存操作
-- 函数调用不进行内联
-
-**-O1 (基础优化)**：
-- `mem2reg`优化：将频繁访问的栈变量提升为SSA寄存器
-- 基础死代码消除
-- 简单的常量传播
-
-**-O2 (标准优化)**：
-- 函数内联：可能内联`compute`等小函数
-- 循环优化：可能展开小循环
-- 更激进的常量传播和公共子表达式消除
-
-#### RISC-V编译优化
-```bash
-# 从C源码编译RISC-V，测试GCC优化
-riscv64-linux-gnu-gcc -O0 -S -o validation_riscv_O0.s validation_suite.c
-riscv64-linux-gnu-gcc -O2 -S -o validation_riscv_O2.s validation_suite.c
-```
-
-**预期优化效果**：
-- **-O0**：直接的栈操作，频繁的内存访问
-- **-O2**：更好的寄存器分配，减少栈操作，可能的指令调度优化
-
-### 性能Benchmark设计
-
-#### 简单计时测试
-```c
-// 添加计时测试
-#include <time.h>
-clock_t start = clock();
-// 执行测试函数多次
-for(int i = 0; i < 10000; i++) {
-    compute(10, 3);
-    factorial(10);
-}
-clock_t end = clock();
-```
-
-#### 预期性能差异
-1. **LLVM IR**（经过LLVM后端优化）：
-   - 更好的指令调度
-   - 寄存器分配优化
-   - 可能的向量化优化
-
-2. **手写RISC-V汇编**：
-   - 完全手动控制，可能不如编译器优化
-   - 但避免了编译器开销
-   - 更加可预测的性能特征
-
-### 实验总结
+## 实验总结
 
 本实验成功实现了SysY语言的核心特性在LLVM IR和RISC-V汇编两种不同抽象层次的等价实现：
 
@@ -415,3 +400,17 @@ clock_t end = clock();
 - 输入：`a=10, b=3`
 - 输出序列：`11111 → 47 → 1 → 45 → 6 → 3 → 300 → 99999`
 - 等价性：✅ 完全一致
+
+---
+
+附：快速复现实验（可选参考）
+- 先决条件：已安装 LLVM/Clang、RISC‑V 交叉工具链、QEMU（如在 x86 主机运行 RISC‑V 可执行）
+- LLVM IR 构建与运行（示例）：
+  - 编译/链接：`clang -O0 -o validation_executable_opaque src/validation_suite_opaque.ll lib/libsysy_x86.a`
+  - 运行：`echo -e "10\n3" | ./validation_executable_opaque`
+- RISC‑V 汇编构建与运行（示例）：
+  - 汇编：`riscv64-linux-gnu-as -march=rv64gc -o validation_suite_riscv.o asm/validation_suite.s`
+  - 链接：`riscv64-linux-gnu-gcc -static -nostartfiles -e main -o validation_executable_riscv validation_suite_riscv.o lib/libsysy_riscv.a`
+  - 运行（x86 主机）：`echo -e "10\n3" | qemu-riscv64 ./validation_executable_riscv`
+
+注：命令中的库/路径以本仓库实际为准，如环境差异导致链接器报未定义符号，请确认使用了提供的 SysY 运行库并与当前目标架构匹配。
