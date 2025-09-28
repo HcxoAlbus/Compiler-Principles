@@ -1,6 +1,6 @@
 ; ======================================================================
-;        LLVM IR 版本: validation_suite_opaque.ll
-;        使用 Opaque Pointers 特性
+;        LLVM IR 版本: validation_suite_compatible.ll
+;        兼容旧版本LLVM (使用typed pointers)
 ;        与 SysY 源程序 validation_suite.sy 功能等价
 ; ======================================================================
 
@@ -18,7 +18,6 @@ declare void @putch(i32)
 
 ; --- [SysY特性: 函数定义, 参数, 返回值, 算术运算] ---
 ; 对应 int compute(int x, int y)
-; (此函数不涉及指针，因此内容不变)
 define i32 @compute(i32 %x, i32 %y) {
 entry:
   %add_res = add nsw i32 %x, %y         ; 对应 x + y
@@ -34,7 +33,6 @@ entry:
 
 ; --- [SysY特性: 递归函数] ---
 ; 对应 int factorial(int n)
-; (此函数不涉及指针，因此内容不变)
 define i32 @factorial(i32 %n) {
 entry:
   ; 对应 if (n <= 1)
@@ -55,7 +53,7 @@ if.else:                                          ; preds = %entry
 ; --- [SysY特性: 主函数] ---
 define i32 @main() {
 entry:
-  ; --- 为所有局部变量在栈上分配空间 (返回通用 ptr 类型) ---
+  ; --- 为所有局部变量在栈上分配空间 (使用 typed pointers) ---
   %a = alloca i32
   %b = alloca i32
   %result = alloca i32
@@ -68,23 +66,23 @@ entry:
   call void @putint(i32 11111)
   call void @putch(i32 10)
 
-  ; --- a = getint(); b = getint(); (使用 ptr 类型) ---
+  ; --- a = getint(); b = getint(); (使用 typed pointers) ---
   %call_a = call i32 @getint()
-  store i32 %call_a, ptr %a
+  store i32 %call_a, i32* %a
   %call_b = call i32 @getint()
-  store i32 %call_b, ptr %b
+  store i32 %call_b, i32* %b
 
-  ; --- 1. 测试函数调用和算术运算 (使用 ptr 类型) ---
-  %a_val_1 = load i32, ptr %a
-  %b_val_1 = load i32, ptr %b
+  ; --- 1. 测试函数调用和算术运算 ---
+  %a_val_1 = load i32, i32* %a
+  %b_val_1 = load i32, i32* %b
   %compute_res = call i32 @compute(i32 %a_val_1, i32 %b_val_1)
-  store i32 %compute_res, ptr %result
+  store i32 %compute_res, i32* %result
   call void @putint(i32 %compute_res)
   call void @putch(i32 10)
 
-  ; --- 2. 测试if-else和关系运算 (使用 ptr 类型) ---
-  %a_val_2 = load i32, ptr %a
-  %b_val_2 = load i32, ptr %b
+  ; --- 2. 测试if-else和关系运算 ---
+  %a_val_2 = load i32, i32* %a
+  %b_val_2 = load i32, i32* %b
   %cmp_gt = icmp sgt i32 %a_val_2, %b_val_2
   br i1 %cmp_gt, label %if.true, label %if.false
 
@@ -97,59 +95,60 @@ if.false:                                         ; preds = %entry
   br label %if.end
 
 if.end:                                           ; preds = %if.true, %if.false
+  call void @putch(i32 10)
 
-  ; --- 3. 测试while循环 (使用 ptr 类型) ---
-  store i32 0, ptr %i
-  store i32 0, ptr %sum
+  ; --- 3. 测试while循环 ---
+  store i32 0, i32* %i
+  store i32 0, i32* %sum
   br label %loop.header
 
 loop.header:                                      ; preds = %if.end, %loop.body
-  %i_val_loop = load i32, ptr %i
-  %a_val_loop = load i32, ptr %a
+  %i_val_loop = load i32, i32* %i
+  %a_val_loop = load i32, i32* %a
   %cmp_loop = icmp slt i32 %i_val_loop, %a_val_loop
   br i1 %cmp_loop, label %loop.body, label %loop.exit
 
 loop.body:                                        ; preds = %loop.header
-  %sum_val_old = load i32, ptr %sum
-  %i_val_old = load i32, ptr %i
+  %sum_val_old = load i32, i32* %sum
+  %i_val_old = load i32, i32* %i
   %sum_new = add nsw i32 %sum_val_old, %i_val_old
-  store i32 %sum_new, ptr %sum
+  store i32 %sum_new, i32* %sum
   %i_new = add nsw i32 %i_val_old, 1
-  store i32 %i_new, ptr %i
+  store i32 %i_new, i32* %i
   br label %loop.header
 
 loop.exit:                                        ; preds = %loop.header
-  %sum_final = load i32, ptr %sum
+  %sum_final = load i32, i32* %sum
   call void @putint(i32 %sum_final)
   call void @putch(i32 10)
 
-  ; --- 4. 测试递归 (使用 ptr 类型) ---
-  %b_val_3 = load i32, ptr %b
+  ; --- 4. 测试递归 ---
+  %b_val_3 = load i32, i32* %b
   %fact_call_res = call i32 @factorial(i32 %b_val_3)
-  store i32 %fact_call_res, ptr %fact_res
+  store i32 %fact_call_res, i32* %fact_res
   call void @putint(i32 %fact_call_res)
   call void @putch(i32 10)
 
-  ; --- 5. 测试数组 (使用 ptr 类型) ---
-  %a_val_4 = load i32, ptr %a
-  %arr_ptr_0 = getelementptr inbounds [3 x i32], ptr %arr, i64 0, i64 0
-  store i32 %a_val_4, ptr %arr_ptr_0
-  %b_val_4 = load i32, ptr %b
-  %arr_ptr_1 = getelementptr inbounds [3 x i32], ptr %arr, i64 0, i64 1
-  store i32 %b_val_4, ptr %arr_ptr_1
-  %result_val = load i32, ptr %result
-  %arr_ptr_2 = getelementptr inbounds [3 x i32], ptr %arr, i64 0, i64 2
-  store i32 %result_val, ptr %arr_ptr_2
+  ; --- 5. 测试数组 ---
+  %a_val_4 = load i32, i32* %a
+  %arr_ptr_0 = getelementptr inbounds [3 x i32], [3 x i32]* %arr, i64 0, i64 0
+  store i32 %a_val_4, i32* %arr_ptr_0
+  %b_val_4 = load i32, i32* %b
+  %arr_ptr_1 = getelementptr inbounds [3 x i32], [3 x i32]* %arr, i64 0, i64 1
+  store i32 %b_val_4, i32* %arr_ptr_1
+  %result_val = load i32, i32* %result
+  %arr_ptr_2 = getelementptr inbounds [3 x i32], [3 x i32]* %arr, i64 0, i64 2
+  store i32 %result_val, i32* %arr_ptr_2
   
-  %arr_val_1_loaded = load i32, ptr %arr_ptr_1
+  %arr_val_1_loaded = load i32, i32* %arr_ptr_1
   call void @putint(i32 %arr_val_1_loaded)
   call void @putch(i32 10)
   
-  ; --- 6. 测试全局变量 (使用 ptr 类型) ---
-  %b_global_old = load i32, ptr @b_global
+  ; --- 6. 测试全局变量 ---
+  %b_global_old = load i32, i32* @b_global
   %b_global_new = add nsw i32 %b_global_old, 100
-  store i32 %b_global_new, ptr @b_global
-  %b_global_final = load i32, ptr @b_global
+  store i32 %b_global_new, i32* @b_global
+  %b_global_final = load i32, i32* @b_global
   call void @putint(i32 %b_global_final)
   call void @putch(i32 10)
 

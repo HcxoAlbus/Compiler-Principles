@@ -1,26 +1,16 @@
 # ======================================================================
-#        RISC-V 64位汇编版本: validation_suite.s (RV64GC)
+#        RISC-V 64位汇编版本: validation_suite_fixed.s (RV64GC)
 #        与 SysY 源程序 validation_suite.sy 功能等价
+#        修复版本
 # ======================================================================
 
 # --- [SysY特性: 数据段 .data section] ---
-# 用于存放已初始化的全局变量和常量
 .data
 .align 3 # 8字节对齐
 a_const:
     .word 100 # const int a_const = 100;
 b_global:
     .word 200 # int b_global = 200;
-
-# --- [SysY特性: 只读数据段 .rodata section] ---
-# 用于存放字符串常量
-.section .rodata
-start_marker_str:
-    .string "11111" # 实际上我们只需要数值
-newline_char:
-    .string "\n"    # 实际上我们只需要数值 10
-end_marker_str:
-    .string "99999"
 
 # --- [SysY特性: 代码段 .text section] ---
 .text
@@ -32,7 +22,7 @@ end_marker_str:
 # RISC-V 调用约定: 参数 x 在 a0, y 在 a1
 # 返回值在 a0
 compute:
-    # 函数序言 (对于简单叶子函数可以省略，但这里写出标准形式)
+    # 函数序言
     addi sp, sp, -16  # 在栈上分配16字节空间
     sd   ra, 8(sp)     # 保存返回地址 ra
 
@@ -64,7 +54,7 @@ factorial:
 
     # if (n <= 1)
     li   t0, 1
-    ble  a0, t0, .L_fact_base_case # Branch if Less or Equal
+    ble  s0, t0, .L_fact_base_case # Branch if Less or Equal
 
     # 递归调用部分: return n * factorial(n - 1)
     addi a0, s0, -1      # a0 = n - 1 (为递归调用准备参数)
@@ -132,11 +122,10 @@ main:
     li   t1, 0         # sum = 0 (使用 t1 作为 sum)
     lw   t2, 0(sp)     # 加载 a (循环上限) 到 t2
 .L_loop_header:
-    blt  t0, t2, .L_loop_body # if (i < a) goto loop_body
-    j    .L_loop_exit
-.L_loop_body:
+    bge  t0, t2, .L_loop_exit # if (i >= a) goto loop_exit
+    # 循环体
     add  t1, t1, t0    # sum = sum + i
-    addi t0, t0, 1      # i = i + 1
+    addi t0, t0, 1     # i = i + 1
     j    .L_loop_header
 .L_loop_exit:
     mv   a0, t1        # 将 sum 放入 a0 准备打印
